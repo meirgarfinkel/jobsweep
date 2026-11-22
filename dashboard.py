@@ -55,6 +55,10 @@ PAGE = """<!doctype html>
   main{{max-width:1100px;margin:0 auto;padding:14px 16px 56px}}
   .job{{background:var(--card);border:1px solid var(--line);border-radius:10px;
         padding:13px 15px;margin-bottom:9px}}
+  /* Untouched postings: a faint green wash from the right edge, so they
+     stand out from applied and skipped ones without shouting. */
+  .job.fresh{{background:linear-gradient(to left,
+        color-mix(in srgb, var(--fresh) 9%, var(--card)), var(--card) 60%)}}
   .top{{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}}
   .t{{font-weight:600;font-size:15px}}
   .t a{{color:inherit;text-decoration:none}} .t a:hover{{text-decoration:underline}}
@@ -95,6 +99,7 @@ PAGE = """<!doctype html>
 async function save(uid, el) {{
   const row = el.closest('.job');
   const status = row.querySelector('select').value;
+  row.classList.toggle('fresh', status === 'new');
   const flag   = row.querySelector('.saved');
   const r = await fetch('/api/status', {{
     method:'POST', headers:{{'content-type':'application/json'}},
@@ -327,7 +332,8 @@ def _job_html(r: sqlite3.Row) -> str:
         except Exception:
             pass
 
-    return f"""<div class="job">
+    fresh = " fresh" if r["status"] == "new" else ""
+    return f"""<div class="job{fresh}">
   <div class="top"><span class="t">{link}</span>
     <span class="fit">{fit}<span class="pill">kw {r["score"] if r["score"] is not None else "—"}</span></span></div>
   <div class="meta"><span class="co">{esc(r["company"] or "")}</span> ·{esc(r["location"] or "—")}

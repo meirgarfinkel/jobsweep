@@ -669,5 +669,17 @@ _r7 = _fl.parse_fill('{"values": {"js-0": "Python \u2013 mostly backend."}}', _f
 check("free-text answers are tidied", _r7["values"].get("js-0") == "Python, mostly backend.")
 check("bundled style file exists", (HERE / "writing_style.md").is_file())
 
+print("\n#B9 new cards are marked")
+class _Row(dict):
+    def __missing__(self, k): return None
+for st, want in (("new", True), ("applied", False), ("skipped", False)):
+    try:
+        h = dashboard._job_html(_Row(uid="u1", title="Backend Engineer", status=st,
+                                     reasons="[]", url="https://x.example/j"))
+        check(f"status {st}: fresh class {'on' if want else 'off'}",
+              ('class="job fresh"' in h) == want)
+    except Exception as e:
+        check(f"status {st}: card renders", False, repr(e))
+
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)
