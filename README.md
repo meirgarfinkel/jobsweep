@@ -347,6 +347,30 @@ title_strong_core  (scores +3 on its own)
 `python jobsweep.py --serve` runs a local page (standard library only — no
 Node, no build step) at http://127.0.0.1:8765/ listing everything swept.
 
+To keep the board running without a terminal open, run it as a systemd user
+service. It then starts at login and restarts if it crashes. Save this as
+`~/.config/systemd/user/jobsweep-board.service`, with your own paths:
+
+```ini
+[Unit]
+Description=jobsweep review board on http://127.0.0.1:8765
+
+[Service]
+WorkingDirectory=/path/to/jobsweep
+# Apply for me runs `claude`; put the folder that holds it first.
+Environment=PATH=/path/to/folder/with/claude:/usr/local/bin:/usr/bin:/bin
+ExecStart=/path/to/jobsweep/.venv/bin/python jobsweep.py --serve --no-browser
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user daemon-reload && systemctl --user enable --now
+jobsweep-board`. `--no-browser` stops it opening a tab at every login. After
+pulling code changes, `systemctl --user restart jobsweep-board`.
+
 - **Order.** Roles that reached your threshold come first, newest at the
   top; the rest follow. A link switches to best-score order.
 - **Times.** "2 hours ago", "3 days and 4 hours ago", kept current while the

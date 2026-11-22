@@ -1109,6 +1109,8 @@ def main() -> None:
     ap.add_argument("--serve", action="store_true",
                     help="open the local review board instead of sweeping")
     ap.add_argument("--port", type=int, default=8765, help="port for --serve")
+    ap.add_argument("--no-browser", action="store_true",
+                    help="with --serve: don't open a browser tab (for running as a service)")
     ap.add_argument("--light", action="store_true",
                     help="skip boards that take many requests each "
                          "(Workday, SmartRecruiters) for a quick extra run")
@@ -1178,7 +1180,7 @@ def main() -> None:
 
     if args.serve:
         import dashboard
-        dashboard.serve(db, args.port,
+        dashboard.serve(db, args.port, open_browser=not args.no_browser,
                         threshold=(cfg.get("scoring") or {}).get("threshold"),
                         max_age_days=(cfg.get("board") or {}).get("max_age_days"),
                         apply_cfg=cfg.get("apply"))
