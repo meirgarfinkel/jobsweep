@@ -681,5 +681,52 @@ for st, want in (("new", True), ("applied", False), ("skipped", False)):
     except Exception as e:
         check(f"status {st}: card renders", False, repr(e))
 
+print("\n#W2 Workday pacing")
+class _Clock:
+    def __init__(self): self.t, self.slept = 0.0, []
+    def now(self): return self.t
+    def sleep(self, n): self.slept.append(round(n, 2)); self.t += n
+_c = _Clock()
+_wp = js.WorkdayPacer(3, sleep=_c.sleep, clock=_c.now)
+_wp.wait("wd5.myworkdayjobs"); _c.t += 1; _wp.wait("wd5.myworkdayjobs")
+check("second request to a group waits out the 3 s gap", _c.slept == [2.0], _c.slept)
+_wp.wait("wd1.myworkdayjobs")
+check("another group isn't held up", _c.slept == [2.0], _c.slept)
+_wp.backoff("wd5.myworkdayjobs")
+check("a 429 waits 60 s", _c.slept[-1] == 60, _c.slept)
+check("a 429 doubles that group's gap", _wp.pause["wd5.myworkdayjobs"] == 6)
+_wp.backoff("wd5.myworkdayjobs", "7")
+check("Retry-After is honoured", _c.slept[-1] == 7, _c.slept)
+for _ in range(5): _wp.backoff("wd5.myworkdayjobs")
+check("gap is capped at 15 s", _wp.pause["wd5.myworkdayjobs"] == 15)
+
+class _Resp:
+    def __init__(self, code, ra=""): self.status_code, self.headers = code, {"Retry-After": ra}
+    def raise_for_status(self):
+        if self.status_code >= 400: raise js.requests.HTTPError(str(self.status_code))
+    def json(self): return {"ok": True}
+_seq = []
+_orig = js.requests.request
+js.requests.request = lambda *a, **k: _seq.pop(0)
+try:
+    _c2 = _Clock()
+    _wp2 = js.WorkdayPacer(3, sleep=_c2.sleep, clock=_c2.now)
+    _seq[:] = [_Resp(429), _Resp(200)]
+    check("one 429 is retried", _wp2.request("g", "POST", "u") == {"ok": True})
+    check("retry waits 60 s", _c2.slept == [60], _c2.slept)
+    _seq[:] = [_Resp(429), _Resp(429)]
+    try:
+        _wp2.request("g", "POST", "u"); check("two 429s in a row block the group", False)
+    except js.WorkdayBlocked:
+        check("two 429s in a row block the group", "g" in _wp2.blocked and not _seq)
+    _seq[:] = [_Resp(200)]
+    try:
+        _wp2.request("g", "GET", "u2"); check("blocked group skips without a request", False)
+    except js.WorkdayBlocked:
+        check("blocked group skips without a request", len(_seq) == 1)
+    check("other groups still work", _wp2.request("h", "GET", "u3") == {"ok": True})
+finally:
+    js.requests.request = _orig
+
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

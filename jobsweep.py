@@ -268,6 +268,62 @@ def _workday_country_facet(facets: list, country: str):
     return None
 
 
+class WorkdayBlocked(Exception):
+    """A Workday server group kept answering 429; skipped for this run."""
+
+
+class WorkdayPacer:
+    """Spaces Workday requests for the whole run. Tenants on one server
+    group (e.g. wd5.myworkdayjobs) share a rate limit, so the pause is kept
+    per group, across boards. A 429 gets one retry after a 60 s wait (or
+    Retry-After, up to 5 minutes) and doubles that group's pause. A second
+    429 in a row marks the group blocked: its remaining boards are skipped
+    this run. Waiting longer didn't help; in testing the block outlasted
+    7.5 minutes of backoff, and a blocked run spent 90 minutes waiting."""
+
+    RETRY_WAIT = 60
+
+    def __init__(self, pause: float = 3.0, max_pause: float = 15.0,
+                 sleep=time.sleep, clock=time.monotonic):
+        self.base, self.max_pause = float(pause), float(max_pause)
+        self.sleep, self.clock = sleep, clock
+        self.pause: dict[str, float] = {}
+        self.last: dict[str, float] = {}
+        self.slowed: set[str] = set()
+        self.blocked: set[str] = set()
+
+    def wait(self, group: str) -> None:
+        gap = self.pause.get(group, self.base)
+        if group in self.last:
+            left = self.last[group] + gap - self.clock()
+            if left > 0:
+                self.sleep(left)
+        self.last[group] = self.clock()
+
+    def backoff(self, group: str, retry_after: str = "") -> None:
+        self.pause[group] = min(self.pause.get(group, self.base) * 2, self.max_pause)
+        self.slowed.add(group)
+        wait = int(retry_after) if str(retry_after).isdigit() else self.RETRY_WAIT
+        self.sleep(min(wait, 300))
+        self.last.pop(group, None)  # the long wait already spaced the retry
+
+    def request(self, group: str, method: str, url: str, **kw):
+        """requests.request with pacing. Raises WorkdayBlocked for a blocked
+        group, HTTPError for other failures."""
+        for attempt in range(2):
+            if group in self.blocked:
+                raise WorkdayBlocked(f"{group} is refusing requests (429); skipped this run")
+            self.wait(group)
+            r = requests.request(method, url, **kw)
+            if r.status_code != 429:
+                r.raise_for_status()
+                return r.json()
+            if attempt == 0:
+                self.backoff(group, r.headers.get("Retry-After", ""))
+        self.blocked.add(group)
+        raise WorkdayBlocked(f"{group} is refusing requests (429); skipped this run")
+
+
 class DirectSource:
     """Free mode: hit each company's own public board endpoint."""
 
@@ -284,6 +340,10 @@ class DirectSource:
         # (whole-word, like locations_ok). Applies to the boards below, not
         # Comeet, which has comeet_countries. [] keeps everything.
         self.locs = [str(x) for x in (cfg.get("board_locations") or [])]
+        # workday_pause: seconds between requests to one Workday server
+        # group. At 1 s (0.5 s for descriptions) the wd5 tenants answered
+        # 429 on most full runs.
+        self.pacer = WorkdayPacer(float(cfg.get("workday_pause", 3)))
 
     def _boards(self) -> list[tuple[str, str, str]]:
         """(platform, id, company name) from the config lists and boards_file."""
@@ -319,6 +379,9 @@ class DirectSource:
         if counts:
             print("  boards: " + ", ".join(f"{p} {n}" for p, n in counts.items())
                   + (" (light run: Workday/SmartRecruiters skipped)" if self.light else ""))
+        if self.pacer.blocked:
+            print("  ! workday refusing requests, boards skipped this run: "
+                  + ", ".join(sorted(self.pacer.blocked)), file=sys.stderr)
         jobs += self._comeet_all()
         return jobs
 
@@ -513,20 +576,11 @@ class DirectSource:
         # board's own location facet, instead of reading every req worldwide.
         facets, country = {}, (self.cfg.get("workday_country") or "").strip()
 
-        def call(method, url, body=None, pause=1.0):
-            # Workday answers 429 to quick bursts: pause between requests,
-            # and wait and retry when it asks us to slow down.
-            for attempt in range(4):
-                time.sleep(pause if attempt == 0 else 10 * attempt)
-                r = requests.request(method, url, json=body, headers=headers,
-                                     timeout=TIMEOUT)
-                if r.status_code != 429:
-                    r.raise_for_status()
-                    return r.json()
-                wait = r.headers.get("Retry-After", "")
-                if wait.isdigit():
-                    time.sleep(min(int(wait), 60))
-            r.raise_for_status()
+        group = f"{pod}.{domain}"
+
+        def call(method, url, body=None):
+            return self.pacer.request(group, method, url, json=body,
+                                      headers=headers, timeout=TIMEOUT)
 
         def post(body):
             return call("POST", api, body)
@@ -588,7 +642,7 @@ class DirectSource:
             if not path:
                 continue
             try:
-                info = (call("GET", base + path, pause=0.5)
+                info = (call("GET", base + path)
                         or {}).get("jobPostingInfo") or {}
                 # 8000, the store's limit: Workday puts requirements late,
                 # often past 4000 characters of company introduction.
